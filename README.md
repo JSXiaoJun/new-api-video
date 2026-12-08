@@ -273,6 +273,10 @@ enabled public models and their configured capabilities.
   其余 `happywan-*` 仍按通用视频处理，避免把未公布上限的档位当成 Wan 3.0。
 - 其他视频模型 → `fuyao-video`：上游未公布上限，默认只开放 1 张参考图，按实测在路由上放宽。
 
+手写路由（上游 `/v1/models` 异常、没法用 `同步上游模型` 时）只要**请求格式**选对了，
+时长、分辨率、参考图/视频/音频的数量就沿用该格式的默认值：数量编辑框留空表示“沿用格式默认”，
+只有运营显式写上 `0` 才是“不支持”。`/v1/model-capabilities` 公布的和代理拒绝时用的是同一组数字。
+
 除 Wan3 外，参考素材统一以公网 URL 下发：图片为 `reference_images: [{"url", "role"}]`（`reference_image` /
 `first_frame` / `last_frame`），视频为 `reference_videos`，音频为 `reference_audios`。
 家族不支持的组合会直接返回 400，不会裁剪后提交。每次创建都带一个新的 `Idempotency-Key`，避免重试时重复扣费。

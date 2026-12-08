@@ -821,6 +821,44 @@ def route_media_counts(row: Mapping[str, Any]) -> dict[str, int]:
     return counts
 
 
+def route_configured_counts(row: Mapping[str, Any]) -> dict[str, bool]:
+    """这条路由是否显式配置过某类参考媒体的数量。
+
+    后台的数量编辑框留空提交上来就是 ``0``，与「运营明确写了 0 = 不支持」在库
+    里是同一种值，单看数量分不出来。手写、没同步过的路由往往一个框都没填，若
+    直接把 0 当上限执行，选了 ``扶摇 · Wan 3.0`` 也会被拒绝参考图。所以执行和
+    公布都以这里为准：没配置的数量沿用请求格式的默认值（见 ``profile_default_counts``），
+    显式写了 0 才是「不支持」。
+    """
+    return {
+        kind: row[f'{kind}_count'] is not None
+        if _has_column(row, f'{kind}_count') else False
+        for kind in MEDIA_KINDS
+    }
+
+
+def _has_column(row: Mapping[str, Any], name: str) -> bool:
+    try:
+        row[name]
+    except (KeyError, IndexError, TypeError):
+        return False
+    return True
+
+
+def effective_media_counts(row: Mapping[str, Any]) -> dict[str, int]:
+    """这条路由实际执行、也是对 ``/v1/model-capabilities`` 公布的数量。"""
+    configured = route_configured_counts(row)
+    counts = route_media_counts(row)
+    try:
+        defaults = profile_default_counts(str(row['profile'] or 'default'))
+    except (KeyError, IndexError, TypeError):
+        defaults = profile_default_counts('default')
+    return {
+        kind: counts[kind] if configured[kind] else defaults[kind]
+        for kind in MEDIA_KINDS
+    }
+
+
 def _reference_videos(payload: dict[str, Any]) -> list[str]:
     """Collect every reference video the client sent, in order.
 

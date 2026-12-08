@@ -11,6 +11,7 @@ from .config import DEFAULT_PUBLIC_LINK_BASE_URL, PUBLIC_LINK_BASE_URLS, setting
 from .model_profiles import (
     MAX_DURATION_SECONDS,
     capabilities_for,
+    effective_media_counts,
     iter_media_references,
     resolve_media_counts,
     route_media_counts,
@@ -1410,7 +1411,8 @@ def list_model_capabilities() -> list[dict[str, Any]]:
         if row["model"] in seen:
             continue
         seen.add(row["model"])
-        counts = route_media_counts(row)
+        # 没配置的数量沿用请求格式的默认值，与代理执行的上限同源。
+        counts = effective_media_counts(row)
         result.append({
             "id": row["model"],
             "capabilities": capabilities_for(

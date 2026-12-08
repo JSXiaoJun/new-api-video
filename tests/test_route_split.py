@@ -191,6 +191,74 @@ class SharedUpstreamModelTests(unittest.TestCase):
                 routes=[_route("same", ["480p"]), _route("same", ["720p"])],
             )
 
+    def test_a_manual_wan3_route_keeps_the_profile_media_budget(self):
+        # A hand-written route (the upstream ``/v1/models`` is broken, so nothing
+        # was synced) has empty count boxes, which the browser submits as 0. Read
+        # literally that pins the route to "no reference media at all" while the
+        # chosen request format promises 10 images / 5 videos / 5 audios.
+        upstream = database.save_upstream({
+            "name": f"manual-{time.time_ns()}",
+            "base_url": "https://fuyao47.xyz",
+            "api_key": "manual-key",
+            "enabled": True,
+            "priority": 5,
+            "routes": [{
+                "model": f"happywan-Q-{time.time_ns()}",
+                "upstream_model": "happywan-Q",
+                "protocol": "fuyao",
+                "profile": "fuyao-wan3",
+                "durations": [],
+                "resolutions": [],
+            }],
+        })
+        model = upstream["routes"][0]["model"]
+        try:
+            route = database.select_upstream("happywan-Q") or upstream["routes"][0]
+            self.assertEqual(route["image_count"], 10)
+            self.assertEqual(route["video_count"], 5)
+            self.assertEqual(route["audio_count"], 5)
+            self.assertEqual(route["resolutions"], [])
+            capabilities = next(
+                item for item in database.list_model_capabilities() if item["id"] == model
+            )["capabilities"]
+            self.assertEqual(capabilities["maxImages"], 10)
+            self.assertEqual(capabilities["maxVideos"], 5)
+            self.assertEqual(capabilities["maxAudios"], 5)
+            self.assertTrue(capabilities["referenceVideo"])
+            self.assertEqual(capabilities["durations"], list(range(2, 31)))
+            self.assertEqual(capabilities["resolutions"], ["480p", "720p", "1080p"])
+        finally:
+            database.delete_upstream(upstream["id"])
+
+    def test_an_explicit_zero_on_a_hand_written_route_still_means_unsupported(self):
+        model = f"manual-off-{time.time_ns()}"
+        upstream = database.save_upstream({
+            "name": f"manual-off-{time.time_ns()}",
+            "base_url": "https://fuyao47.xyz",
+            "api_key": "manual-off-key",
+            "enabled": True,
+            "priority": 5,
+            "routes": [{
+                "model": model,
+                "upstream_model": "happywan-Q",
+                "protocol": "fuyao",
+                "profile": "fuyao-wan3",
+                "image_count": 1,
+                "video_count": 0,
+                "audio_count": 0,
+            }],
+        })
+        try:
+            capabilities = next(
+                item for item in database.list_model_capabilities() if item["id"] == model
+            )["capabilities"]
+            self.assertEqual(capabilities["maxImages"], 1)
+            self.assertEqual(capabilities["maxVideos"], 0)
+            self.assertFalse(capabilities["referenceVideo"])
+            self.assertEqual(capabilities["maxAudios"], 0)
+        finally:
+            database.delete_upstream(upstream["id"])
+
     def test_startup_drops_the_legacy_unique_index(self):
         # An existing deployment still has the index; startup must remove it,
         # otherwise saving split routes fails with an IntegrityError.

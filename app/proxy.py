@@ -27,11 +27,11 @@ from .model_profiles import (
     allowed_durations,
     allowed_resolutions,
     apply_pinned_resolution,
+    effective_media_counts,
     enforce_duration,
     enforce_reference_media_limits,
     enforce_resolution,
     iter_media_references,
-    route_media_counts,
     transform_create_payload,
 )
 
@@ -868,7 +868,7 @@ async def create_video(
     # 参考媒体的数量上限在这里统一执行：超过后台配置的数量直接拒绝，并说明是哪
     # 一种媒体超了多少，绝不悄悄丢掉参考媒体让用户拿到另一个任务的结果。数量与
     # ``/v1/model-capabilities`` 公布的数字同源，调用方可以提前知道预算。
-    media_counts = route_media_counts(upstream)
+    media_counts = effective_media_counts(upstream)
     try:
         enforce_reference_media_limits(payload, media_counts)
     except MediaLimitError as error:
