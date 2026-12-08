@@ -9,7 +9,8 @@ that each family gets its own profile:
   model ID, so only matching ``seconds`` values are accepted
 * ``sd2``        -- ``【官方稳定版】sd2.0-{480p,720p}-{fast,mini,满血}``; the
   resolution is fixed by the model ID and ``mini`` cannot do text-to-video
-* ``wan3``       -- ``wan3.0-video`` / ``wan3.0-video-prime``
+* ``wan3``       -- ``wan3.0-video`` / ``wan3.0-video-prime`` and their
+  aliases in the 官 方 group (``wan3.0-video-Q``, ``happywan-*``)
 * ``seedance-fast`` -- ``seedance-2.0-fast（官转）``: text, single first frame
   or reference mode, 1-15 s, 480p/720p, no last frame
 * ``generic``    -- every other video model (``seedance2.0-903``,
@@ -79,6 +80,10 @@ GENERIC_DURATIONS = list(range(4, 16))
 _VIDEO_KEYWORDS = (
     "video", "seedance", "sd2.", "wan3", "minimax-h3", "hailuo", "kling", "veo", "sora", "vidu",
 )
+# The ``wan3.0官方`` group republishes the Wan 3.0 models under product names
+# that carry neither ``wan3`` nor ``video`` in them, so the name alone cannot
+# prove they are videos; the suffixes of that group's aliases are the proof.
+_WAN3_ALIAS = re.compile(r"^(?:happy)?wan-?(?:prime-)?q?$")
 _RESOLUTION_IN_NAME = re.compile(r"-(\d{3,4})p(?:-|$)")
 _H3_TWO_DURATIONS = re.compile(r"-(\d{1,2})s?-(\d{1,2})s$")
 _H3_ONE_DURATION = re.compile(r"-(\d{1,2})s$")
@@ -188,7 +193,7 @@ def family_for_model(model: str) -> str:
         return MINIMAX_H3
     if re.search(r"sd2\.\d+-\d{3,4}p", normalized):
         return SD2
-    if normalized.startswith("wan3"):
+    if normalized.startswith("wan3") or _WAN3_ALIAS.match(normalized):
         return WAN3
     # Only the 官转 group has a published contract; the （token） group with
     # the same base name is still unconfirmed and stays generic.
@@ -210,7 +215,9 @@ def is_video_model(model: str, endpoint_types: Any = None) -> bool:
     if isinstance(endpoint_types, list) and endpoint_types:
         return any(isinstance(item, str) and "video" in item.lower() for item in endpoint_types)
     normalized = model.strip().lower()
-    return any(keyword in normalized for keyword in _VIDEO_KEYWORDS)
+    if any(keyword in normalized for keyword in _VIDEO_KEYWORDS):
+        return True
+    return bool(_WAN3_ALIAS.match(normalized))
 
 
 def name_resolution(model: str) -> str | None:

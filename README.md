@@ -268,6 +268,9 @@ enabled public models and their configured capabilities.
   （`duration` / `resolution` / `ratio` / `audio`）会被网关按字段拒绝——`audio` 会报
   `This protocol does not document audio`——所以不再使用；`seed`、`watermark`、`prompt_extend` 上游已声明
   不支持，传了直接 400。尾帧必须配合首帧，首尾帧模式不能与参考图、参考视频、参考音频混用。
+  `wan3.0官方` 分组里的别名（`wan3.0-video-Q`、`happywan-Q`、`happywan-prime-Q` 等）落到同一家族：
+  模型名带 `wan3` 的直接认，`happywan*` 只认 `happywan` / `happywan-prime` / 带 `-Q` 后缀的写法，
+  其余 `happywan-*` 仍按通用视频处理，避免把未公布上限的档位当成 Wan 3.0。
 - 其他视频模型 → `fuyao-video`：上游未公布上限，默认只开放 1 张参考图，按实测在路由上放宽。
 
 除 Wan3 外，参考素材统一以公网 URL 下发：图片为 `reference_images: [{"url", "role"}]`（`reference_image` /

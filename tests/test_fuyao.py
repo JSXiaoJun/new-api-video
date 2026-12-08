@@ -77,6 +77,16 @@ class FuyaoCatalogTests(unittest.TestCase):
             "【官方稳定版】sd2.0-720p-fast": "fuyao-sd2",
             "wan3.0-video": "fuyao-wan3",
             "wan3.0-video-prime": "fuyao-wan3",
+            # The 官 方 group republishes Wan 3.0 under product aliases.
+            "wan3.0-video-Q": "fuyao-wan3",
+            "wan3.0-video-prime-Q": "fuyao-wan3",
+            "happywan-Q": "fuyao-wan3",
+            "happywan-prime-Q": "fuyao-wan3",
+            "happywan": "fuyao-wan3",
+            # Older aliases of the same product; never confirmed as Wan 3.0.
+            "happywan-prime": "fuyao-video",
+            "happywan-fast": "fuyao-video",
+            "wanxyz": "fuyao-video",
             "seedance2.0-903": "fuyao-video",
             "Seedance2.5xg": "fuyao-video",
             "video-editor-fixed-0.5": "fuyao-video",
@@ -115,6 +125,10 @@ class FuyaoCatalogTests(unittest.TestCase):
         self.assertTrue(fuyao.is_video_model("Seedance2.5xg"))
         self.assertFalse(fuyao.is_video_model("gpt-4o-mini"))
         self.assertFalse(fuyao.is_video_model("gpt-image-1"))
+        # Wan 3.0 aliases carry no "video"/"wan3" token.
+        self.assertTrue(fuyao.is_video_model("happywan-Q"))
+        self.assertTrue(fuyao.is_video_model("happywan-prime-Q"))
+        self.assertFalse(fuyao.is_video_model("happywan-lite"))
 
 
 class FuyaoPayloadTests(unittest.TestCase):
