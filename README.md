@@ -226,8 +226,46 @@ enabled public models and their configured capabilities.
 `POST /v1/videos` 创建任务、`GET /v1/videos/{task_id}` 轮询、`GET /v1/videos/{task_id}/content`
 下载视频。模型列表通过上游的 `GET /v1/models` 实时获取，不在本地写死，因此上游新增档位后
 点一次 `同步上游模型` 即可看到；只有在探测返回 `404`（确认没有该接口）时才回退到文档里的
-七个模型。请求格式按模型名自动分配：`-1080p` → `mai-token-1080p`，`-720p` →
+十四个模型。请求格式按模型名自动分配：`-1080p` → `mai-token-1080p`，`-720p` →
 `mai-token-720p`，`-480p` → `mai-token-480p`，未知后缀的模型不会被认成该渠道。
+
+#### MAI Token · SDJ 与 HappyWan 分组
+
+`sdj分组` 的 5 个模型和 `happywan官方` 的 2 个模型（共 7 个）不把分辨率写进模型名：
+一个公开名通过 `resolution` 参数切档，因此按**精确模型名**识别，不走后缀规则。规格来自
+上游文档（`/docs?category=video&model=...`）：
+
+| 公开模型名 | 请求格式 | 分辨率 | 时长 | 图片 / 视频 / 音频 | 编辑 / 延长 |
+| --- | --- | --- | --- | --- | --- |
+| `sdj-2.5` | `mai-token-sdj-2.5` | 480p/720p/1080p/4k | 4–30 秒 | 9 / 3 / 3 | `edit` + `extend` |
+| `sdj-2.5-flash` | `mai-token-sdj-2.5-flash` | 480p/720p | 4–30 秒 | 9 / 3 / 3 | 只支持 `edit` |
+| `sdj-2.0` | `mai-token-sdj-2.0` | 480p/720p/1080p/4k | 4–15 秒 | 9 / 3 / 3 | 不支持 |
+| `sdj-2.0-fast` | `mai-token-sdj-2.0-lite` | 480p/720p | 4–15 秒 | 9 / 3 / 3 | 不支持 |
+| `sdj-2.0-mini` | `mai-token-sdj-2.0-lite` | 480p/720p | 4–15 秒（带参考视频 ≥5 秒） | 9 / 3 / 3 | 不支持 |
+| `happywan` | `mai-token-happywan` | 480p/720p/1080p | 4–45 秒 | 50 / 10 / 10 | `edit` + `extend` |
+| `happywan-prime` | `mai-token-happywan` | 480p/720p/1080p | 4–45 秒 | 50 / 10 / 10 | `edit` + `extend` |
+
+这 7 个模型的规则与旧档位模型不同，适配器逐条执行文档而不是"帮你改好"：
+
+- **时长必须是明确整数**，`-1`（自动时长）会被拒绝；`sdj-*` 4–15 或 4–30 秒，`happywan` 4–45 秒。
+- **`resolution` 作为请求字段下发**，`4K` / `3840x2160` / `2160p` 都归一成 SDJ 文档里的 `4k`；
+  `happywan` 不接受 `4k`。
+- **比例**：SDJ 只认 `16:9`、`9:16`、`1:1`、`4:3`、`3:4`、`21:9`，传 `adaptive` 直接 400；
+  `happywan` 额外支持 `adaptive`，但**只在带参考视频时可用**。SDJ 用首帧/首尾帧时必须显式传 `ratio`。
+- **首尾帧**：`last_frame` 必须搭配 `first_frame`，各最多 1 张；首尾帧模式不能与参考图、参考视频、
+  参考音频混用。顶层 `image` 在这 7 个模型上是首帧别名，不是参考图。
+- **参考音频**：`happywan` 的参考音频不能单独传，必须同时有参考图或参考视频。
+- **编辑 / 延长**：通过 `omni_reference_task_type`（也认 `reference_task_type`）下发 `auto` /
+  `reference` / `edit` / `extend`；`edit`、`extend` 必须带参考视频，`extend` 的 `duration`
+  表示新增片段秒数。`sdj-2.0` 系列传这个字段会被拒绝（文档说明上游返回 400），并提示改用
+  `sdj-2.5` / `sdj-2.5-flash`。
+- **样片模式**：只有 `sdj-2.5` 接受 `draft` / `draft_task_id`，其他模型传了直接 400。
+- **提示词**：`happywan` 必填且最多 20000 字符。
+
+顶层兼容别名（`referenceImages`、`referenceVideos`、`referenceAudios`、`image_urls`、
+`video_urls`、`audio_urls` 等）都会读取；同一素材在 `content[]` 与顶层别名重复出现只计一次。
+`seed`、`watermark`、`return_last_frame`、`generate_audio` 按文档透传。模型数量或素材超限一律
+返回 400 并写明超了哪一类、差多少。
 
 上游只接受 `content[]` 多模态请求体，因此适配器会把标准请求转换为
 `{text, image_url, audio_url, video_url}` 元素数组：顶层 `prompt` 与首条 `content[].text`

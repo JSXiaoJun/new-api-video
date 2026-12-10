@@ -271,6 +271,10 @@ def enforce_resolution(
         wanted = _resolution_requested(value) or _size_resolution(value)
         if normalized in exact or (wanted is not None and wanted in bare_tiers):
             continue
+        # ``4k`` 是 SDJ 文档里的请求写法，2160p 是同一个档位的另一种写法：路由
+        # 公布了其中一个，另一种写法也应当落到同一档，而不是被当成"不支持"。
+        if '4k' in exact and wanted == '2160p':
+            continue
         if wanted is None:
             raise ResolutionNotAllowedError(
                 f'{field} 必须是 480p、720p、1080p 这样的分辨率，收到 {value}；'

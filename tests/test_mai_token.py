@@ -23,7 +23,12 @@ from fastapi.responses import Response
 
 from app import database
 from app.channels import mai_token
-from app.model_profiles import capabilities_for, suggest_protocol
+from app.model_profiles import (
+    ResolutionNotAllowedError,
+    capabilities_for,
+    enforce_resolution,
+    suggest_protocol,
+)
 from app.main import app, normalize_discovered_models
 from app.proxy import create_video, fetch_task, stream_content
 from app.security import SESSION_COOKIE, create_session, csrf_token
@@ -634,6 +639,334 @@ class MaiTokenAdapterTests(unittest.TestCase):
             captured_download["url"],
             f"https://api.mai-token.com/v1/videos/{task_id}/content",
         )
+
+
+class MaiTokenModernModelsTests(unittest.TestCase):
+    """The seven models documented for ``sdj分组`` and ``happywan官方``."""
+
+    SDJ_FIVE = ("sdj-2.5", "sdj-2.5-flash", "sdj-2.0", "sdj-2.0-fast", "sdj-2.0-mini")
+
+    @classmethod
+    def setUpClass(cls):
+        database.initialize()
+
+    def test_all_seven_are_recognised_as_this_channel(self):
+        for model in (*self.SDJ_FIVE, "happywan", "happywan-prime"):
+            with self.subTest(model=model):
+                self.assertTrue(mai_token.is_known_model(model))
+                self.assertEqual(suggest_protocol(model), mai_token.PROTOCOL)
+                self.assertIsNotNone(mai_token.suggest_route(model))
+        # A name that merely ends in a tier is still not proof enough.
+        self.assertFalse(mai_token.is_known_model("v1-seedance-2.0-720p"))
+
+    def test_route_hints_follow_the_document_tables(self):
+        expected = {
+            # model: (profile, durations, resolutions, (images, videos, audios))
+            "sdj-2.5": ("mai-token-sdj-2.5", range(4, 31), ["480p", "720p", "1080p", "4k"], (9, 3, 3)),
+            "sdj-2.5-flash": ("mai-token-sdj-2.5-flash", range(4, 31), ["480p", "720p"], (9, 3, 3)),
+            "sdj-2.0": ("mai-token-sdj-2.0", range(4, 16), ["480p", "720p", "1080p", "4k"], (9, 3, 3)),
+            "sdj-2.0-fast": ("mai-token-sdj-2.0-lite", range(4, 16), ["480p", "720p"], (9, 3, 3)),
+            "sdj-2.0-mini": ("mai-token-sdj-2.0-lite", range(4, 16), ["480p", "720p"], (9, 3, 3)),
+            "happywan": ("mai-token-happywan", range(4, 46), ["480p", "720p", "1080p"], (50, 10, 10)),
+            "happywan-prime": ("mai-token-happywan", range(4, 46), ["480p", "720p", "1080p"], (50, 10, 10)),
+        }
+        for model, (profile, durations, resolutions, counts) in expected.items():
+            with self.subTest(model=model):
+                route = mai_token.suggest_route(model)
+                self.assertEqual(route["profile"], profile)
+                self.assertEqual(route["durations"], list(durations))
+                self.assertEqual(route["resolutions"], resolutions)
+                self.assertEqual(
+                    (route["image_count"], route["video_count"], route["audio_count"]), counts
+                )
+                self.assertIn(profile, mai_token.PROFILE_DEFINITIONS)
+
+    def test_published_capabilities_match_the_documents(self):
+        sdj = capabilities_for("mai-token-sdj-2.5")
+        self.assertEqual(sdj["maxImages"], 9)
+        self.assertEqual(sdj["maxVideos"], 3)
+        self.assertEqual(sdj["maxAudios"], 3)
+        self.assertEqual(sdj["durations"], list(range(4, 31)))
+        self.assertIn("4k", sdj["resolutions"])
+        self.assertNotIn("adaptive", sdj["ratios"])
+        happy = capabilities_for("mai-token-happywan")
+        self.assertEqual((happy["maxImages"], happy["maxVideos"], happy["maxAudios"]), (50, 10, 10))
+        self.assertEqual(happy["maxReferences"], 70)
+        self.assertEqual(happy["durations"], list(range(4, 46)))
+        self.assertIn("adaptive", happy["ratios"])
+
+    def test_sdj_sends_the_tier_as_a_request_field(self):
+        body = mai_token.transform_create_payload({
+            "model": "sdj-2.0",
+            "prompt": "雪山日出",
+            "resolution": "4K",
+            "ratio": "16:9",
+            "duration": 5,
+            "generate_audio": True,
+            "return_last_frame": True,
+        })
+        self.assertEqual(body["resolution"], "4k")
+        self.assertEqual(body["ratio"], "16:9")
+        # The document types ``duration`` as an integer; ``seconds`` is the
+        # documented alias, so the value goes out as one number, not a string.
+        self.assertEqual(body["seconds"], 5)
+        self.assertEqual(body["generate_audio"], True)
+        self.assertEqual(body["return_last_frame"], True)
+        self.assertEqual(body["content"], [{"type": "text", "text": "雪山日出"}])
+
+    def test_sdj_first_and_last_frames_need_an_explicit_ratio(self):
+        body = mai_token.transform_create_payload({
+            "model": "sdj-2.5",
+            "prompt": "过渡",
+            "ratio": "9:16",
+            "duration": 6,
+            "first_frame": "https://cdn.example/first.png",
+            "last_frame_url": "https://cdn.example/last.png",
+        })
+        self.assertEqual(body["content"][1:], [
+            {"type": "image_url", "role": "first_frame",
+             "image_url": {"url": "https://cdn.example/first.png"}},
+            {"type": "image_url", "role": "last_frame",
+             "image_url": {"url": "https://cdn.example/last.png"}},
+        ])
+        with self.assertRaisesRegex(mai_token.MaiTokenRequestError, "必须明确传入 ratio"):
+            mai_token.transform_create_payload({
+                "model": "sdj-2.5",
+                "prompt": "过渡",
+                "duration": 6,
+                "first_frame": "https://cdn.example/first.png",
+            })
+
+    def test_sdj_refuses_what_its_document_forbids(self):
+        cases = (
+            ({"duration": 16}, "4–15 秒"),
+            ({"duration": "-1"}, "不支持 -1"),
+            ({"ratio": "adaptive"}, "只支持画面比例"),
+            ({"omni_reference_task_type": "edit"}, "不支持视频编辑/延长"),
+            ({"images": [f"https://cdn.example/{index}.png" for index in range(10)]}, "最多 9 张图片"),
+            ({"last_frame": "https://cdn.example/last.png"}, "必须同时提供首帧"),
+            (
+                {
+                    "first_frame": "https://cdn.example/first.png",
+                    "images": ["https://cdn.example/ref.png"],
+                    "ratio": "16:9",
+                },
+                "不能与参考图片",
+            ),
+        )
+        for extra, expected in cases:
+            with self.subTest(expected=expected):
+                payload = {"model": "sdj-2.0", "prompt": "p", **extra}
+                with self.assertRaises(mai_token.MaiTokenRequestError) as raised:
+                    mai_token.transform_create_payload(payload)
+                self.assertIn(expected, str(raised.exception))
+
+    def test_sdj_25_forwards_the_task_type_and_refuses_it_elsewhere(self):
+        body = mai_token.transform_create_payload({
+            "model": "sdj-2.5",
+            "prompt": "把外套换成红色",
+            "duration": 8,
+            "omni_reference_task_type": "edit",
+            "videos": ["https://cdn.example/source.mp4"],
+        })
+        self.assertEqual(body["omni_reference_task_type"], "edit")
+        with self.assertRaisesRegex(mai_token.MaiTokenRequestError, "必须提供参考视频"):
+            mai_token.transform_create_payload({
+                "model": "sdj-2.5",
+                "prompt": "延长",
+                "duration": 8,
+                "omni_reference_task_type": "extend",
+            })
+        # Flash only edits, so extending has to be refused instead of trimmed.
+        with self.assertRaisesRegex(mai_token.MaiTokenRequestError, "只支持 auto、edit"):
+            mai_token.transform_create_payload({
+                "model": "sdj-2.5-flash",
+                "prompt": "延长",
+                "duration": 8,
+                "omni_reference_task_type": "extend",
+                "videos": ["https://cdn.example/source.mp4"],
+            })
+
+    def test_only_sdj_25_accepts_the_draft_mode(self):
+        body = mai_token.transform_create_payload({
+            "model": "sdj-2.5",
+            "prompt": "草稿",
+            "duration": 5,
+            "draft": True,
+        })
+        self.assertTrue(body["draft"])
+        with self.assertRaisesRegex(mai_token.MaiTokenRequestError, "不支持样片模式"):
+            mai_token.transform_create_payload({
+                "model": "sdj-2.0",
+                "prompt": "草稿",
+                "duration": 5,
+                "draft": True,
+            })
+
+    def test_route_publishing_4k_accepts_the_pixel_spelling(self):
+        allowed = ["480p", "720p", "1080p", "4k"]
+        enforce_resolution({"resolution": "4K"}, allowed)
+        enforce_resolution({"resolution": "3840x2160"}, allowed)
+        enforce_resolution({"resolution": "4k"}, allowed)
+        with self.assertRaises(ResolutionNotAllowedError):
+            enforce_resolution({"resolution": "1440p"}, allowed)
+
+    def test_sdj_mini_needs_five_seconds_once_a_reference_video_is_used(self):
+        with self.assertRaisesRegex(mai_token.MaiTokenRequestError, "至少 5 秒"):
+            mai_token.transform_create_payload({
+                "model": "sdj-2.0-mini",
+                "prompt": "p",
+                "duration": 4,
+                "videos": ["https://cdn.example/source.mp4"],
+            })
+        # Without a reference video four seconds is still inside the table.
+        self.assertEqual(
+            mai_token.transform_create_payload(
+                {"model": "sdj-2.0-mini", "prompt": "p", "duration": 4}
+            )["seconds"],
+            4,
+        )
+
+    def test_happywan_supports_forty_five_seconds_and_seventy_references(self):
+        body = mai_token.transform_create_payload({
+            "model": "happywan-prime",
+            "prompt": "宣传片",
+            "duration": 45,
+            "resolution": "1080p",
+            "referenceImages": [f"https://cdn.example/{index}.png" for index in range(50)],
+            "referenceVideos": [f"https://cdn.example/{index}.mp4" for index in range(10)],
+            "referenceAudios": [f"https://cdn.example/{index}.mp3" for index in range(10)],
+        })
+        self.assertEqual(body["seconds"], 45)
+        types = [item["type"] for item in body["content"]]
+        self.assertEqual(types.count("image_url"), 50)
+        self.assertEqual(types.count("video_url"), 10)
+        self.assertEqual(types.count("audio_url"), 10)
+        with self.assertRaisesRegex(mai_token.MaiTokenRequestError, "4–45 秒"):
+            mai_token.transform_create_payload(
+                {"model": "happywan", "prompt": "p", "duration": 46}
+            )
+        with self.assertRaisesRegex(mai_token.MaiTokenRequestError, "最多 10 段视频"):
+            mai_token.transform_create_payload({
+                "model": "happywan",
+                "prompt": "p",
+                "videos": [f"https://cdn.example/{index}.mp4" for index in range(11)],
+            })
+
+    def test_happywan_adaptive_ratio_needs_a_reference_video(self):
+        body = mai_token.transform_create_payload({
+            "model": "happywan",
+            "prompt": "p",
+            "duration": 10,
+            "ratio": "adaptive",
+            "videos": ["https://cdn.example/source.mp4"],
+        })
+        self.assertEqual(body["ratio"], "adaptive")
+        with self.assertRaisesRegex(mai_token.MaiTokenRequestError, "仅在有参考视频时可用"):
+            mai_token.transform_create_payload({
+                "model": "happywan",
+                "prompt": "p",
+                "duration": 10,
+                "ratio": "adaptive",
+            })
+        with self.assertRaisesRegex(mai_token.MaiTokenRequestError, "参考音频不能单独使用"):
+            mai_token.transform_create_payload({
+                "model": "happywan",
+                "prompt": "p",
+                "duration": 10,
+                "audios": ["https://cdn.example/bgm.mp3"],
+            })
+        with self.assertRaisesRegex(mai_token.MaiTokenRequestError, "提示词最多"):
+            mai_token.transform_create_payload(
+                {"model": "happywan", "prompt": "x" * 20001, "duration": 10}
+            )
+
+    def test_legacy_suffix_models_keep_their_request_body(self):
+        body = mai_token.transform_create_payload(
+            {"model": "sd-2.0-720p", "prompt": "p", "seconds": 5}
+        )
+        self.assertEqual(body["seconds"], "5")
+        self.assertEqual(body["resolution"], "720p")
+        self.assertNotIn("ratio", body)
+        self.assertEqual(
+            mai_token.suggest_route("sd-2.0-720p")["profile"], "mai-token-720p"
+        )
+
+    def test_discovery_suggests_the_documented_profiles(self):
+        models = normalize_discovered_models(
+            [{"id": model} for model in (*self.SDJ_FIVE, "happywan", "happywan-prime")],
+            mai_token.PROTOCOL,
+        )
+        by_model = {item["upstream_model"]: item for item in models}
+        self.assertEqual(
+            set(by_model), set(self.SDJ_FIVE) | {"happywan", "happywan-prime"}
+        )
+        self.assertEqual(by_model["sdj-2.5"]["profile"], "mai-token-sdj-2.5")
+        self.assertEqual(by_model["happywan"]["profile"], "mai-token-happywan")
+
+    def test_create_forwards_the_documented_body(self):
+        public_model = f"mai-public-{time.time_ns()}"
+        upstream = database.save_upstream({
+            "name": public_model,
+            "base_url": "https://api.mai-token.com",
+            "api_key": "mai-secret",
+            "enabled": True,
+            "priority": 1,
+            "routes": [{
+                "model": public_model,
+                "upstream_model": "happywan",
+                "protocol": mai_token.PROTOCOL,
+                "profile": "mai-token-happywan",
+                "durations": list(range(4, 46)),
+                "resolutions": ["480p", "720p", "1080p"],
+                "image_count": 50,
+                "video_count": 10,
+                "audio_count": 10,
+            }],
+        })
+        task_id = f"task_{time.time_ns()}"
+        captured: dict = {}
+
+        class MockAsyncClient:
+            def __init__(self, **_kwargs):
+                pass
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_args):
+                return None
+
+            async def post(self, url, **kwargs):
+                captured["post"] = (url, kwargs)
+                return httpx.Response(
+                    200,
+                    request=httpx.Request("POST", url),
+                    json={"id": task_id, "task_id": task_id, "status": "queued", "progress": 0},
+                )
+
+        try:
+            with patch("app.proxy.httpx.AsyncClient", MockAsyncClient):
+                created = asyncio.run(create_video({
+                    "model": public_model,
+                    "prompt": "海边日落",
+                    "duration": 40,
+                    "resolution": "1080p",
+                    "ratio": "16:9",
+                    "first_frame": "https://cdn.example/first.png",
+                }, None))
+            self.assertEqual(json.loads(created.body)["status"], "queued")
+            url, kwargs = captured["post"]
+            self.assertEqual(url, "https://api.mai-token.com/v1/videos")
+            self.assertEqual(kwargs["headers"]["Authorization"], "Bearer mai-secret")
+            body = kwargs["json"]
+            self.assertEqual(body["model"], "happywan")
+            self.assertEqual(body["seconds"], 40)
+            self.assertEqual(body["resolution"], "1080p")
+            self.assertEqual(body["ratio"], "16:9")
+            self.assertEqual(body["content"][1]["role"], "first_frame")
+        finally:
+            database.delete_upstream(upstream["id"])
 
 
 if __name__ == "__main__":
