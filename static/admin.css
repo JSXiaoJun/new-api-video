@@ -188,6 +188,7 @@ code { font-family: "SFMono-Regular", Consolas, monospace; font-size: 12px; colo
 .state, .task-status { display: inline-flex; align-items: center; min-height: 24px; padding: 0 8px; border-radius: 4px; font-size: 11px; font-weight: 750; white-space: nowrap; }
 .state.enabled, .task-status.completed { color: #087443; background: #e1f5ea; }
 .state.disabled, .task-status.failed { color: #9e2c22; background: #fde8e6; }
+.state.passthrough { margin-left: 6px; color: #1957a6; background: #e5effc; }
 .task-status.queued { color: #795000; background: #fff0c9; }
 .task-status.processing { color: #1957a6; background: #e5effc; }
 .task-status.rejected { color: #5b3aa0; background: #efe9fb; }
@@ -214,8 +215,13 @@ dialog::backdrop { background: rgba(17, 26, 21, .62); backdrop-filter: blur(2px)
 .dialog-heading { display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 24px; }
 .dialog-heading h2 { margin: 5px 0 0; font-size: 23px; }
 .close-button { width: 36px; height: 36px; border: 0; background: transparent; color: #5f6c65; font-size: 25px; line-height: 1; }
-.form-grid { display: grid; grid-template-columns: 1fr 150px; gap: 18px; }
+.form-grid { display: grid; grid-template-columns: 1fr 150px auto; gap: 18px; }
 .span-two { grid-column: 1 / -1; }
+/* The pass-through toggle belongs to the upstream as a whole, so it sits in the
+   first row next to the priority instead of in the per-model table. */
+.passthrough-field { align-content: start; white-space: nowrap; }
+.passthrough-field-control { display: flex; align-items: center; height: 44px; }
+.passthrough-field-control input { width: 18px; height: 18px; margin: 0; padding: 0; accent-color: var(--accent); }
 .toggle-row { display: flex; align-items: center; gap: 10px; margin-top: 20px; }
 .toggle-row input { width: 17px; height: 17px; accent-color: var(--accent); }
 .dialog-actions { display: flex; align-items: center; gap: 10px; margin-top: 26px; padding-top: 20px; border-top: 1px solid var(--line); }

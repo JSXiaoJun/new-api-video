@@ -159,11 +159,14 @@ class CoreTests(unittest.TestCase):
         self.assertIn('id="model-selection-search"', response.text)
         self.assertIn('id="model-selection-select-all"', response.text)
         self.assertIn('id="model-selection-confirm"', response.text)
+        self.assertIn('id="upstream-passthrough-video-url"', response.text)
+        self.assertIn("透传返回链接", response.text)
         self.assertIn('popover="manual"', response.text)
         admin_script = client.get("/static/admin.js")
         self.assertEqual(admin_script.status_code, 200)
         self.assertIn('max="50"', admin_script.text)
         self.assertIn("data-route-enabled", admin_script.text)
+        self.assertIn("passthrough_video_url", admin_script.text)
 
     def test_route_editor_offers_every_accepted_protocol(self):
         # The protocol dropdown is hardcoded in admin.js while the backend enum
@@ -1266,6 +1269,138 @@ class CoreTests(unittest.TestCase):
             )
         finally:
             database.set_public_link_base_url(original)
+
+    def _passthrough_task(self) -> tuple[str, str]:
+        """An upstream that hands its own official links through, and one task on it."""
+        model = f"passthrough-{time.time_ns()}"
+        upstream = database.save_upstream({
+            "name": model,
+            "base_url": "https://official-upstream.example",
+            "api_key": "official-key",
+            "enabled": True,
+            "priority": 1,
+            "passthrough_video_url": True,
+            "routes": [{"model": model, "protocol": "videos"}],
+        })
+        relay_request_id = database.start_audit_request(upstream["id"], model, "videos", {"model": model})
+        task_id = f"task_passthrough_{time.time_ns()}"
+        database.create_task(task_id, upstream["id"], relay_request_id, model, "videos", "queued")
+        database.set_public_task_id(relay_request_id, f"task_public_{time.time_ns()}")
+        return task_id, relay_request_id
+
+    def _poll_completed(self, task_id: str, video_url: str | None) -> dict:
+        payload: dict = {"status": "completed", "progress": 100}
+        if video_url is not None:
+            payload["video_url"] = video_url
+        response = httpx.Response(
+            200,
+            request=httpx.Request("GET", f"https://official-upstream.example/v1/videos/{task_id}"),
+            json=payload,
+        )
+
+        class MockAsyncClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                return None
+
+            async def get(self, *_args, **_kwargs):
+                return response
+
+        with patch("app.proxy.httpx.AsyncClient", return_value=MockAsyncClient()):
+            return json.loads(asyncio.run(fetch_task(task_id)).body)
+
+    def test_passthrough_upstream_returns_its_own_video_url(self):
+        # An official link does not reveal the relay, so a pass-through upstream
+        # hands it back untouched instead of the sanitized public link.
+        task_id, relay_request_id = self._passthrough_task()
+        payload = self._poll_completed(task_id, "https://official-cdn.example/video.mp4")
+
+        self.assertEqual(payload["video_url"], "https://official-cdn.example/video.mp4")
+        # The audit view shows the link the caller actually received.
+        self.assertEqual(
+            database.get_audit_request(relay_request_id)["sanitized_video_url"],
+            "https://official-cdn.example/video.mp4",
+        )
+
+    def test_passthrough_resolves_a_relative_video_url(self):
+        task_id, _ = self._passthrough_task()
+        payload = self._poll_completed(task_id, "/v1/videos/abc/content")
+
+        self.assertEqual(
+            payload["video_url"],
+            "https://official-upstream.example/v1/videos/abc/content",
+        )
+
+    def test_passthrough_falls_back_to_the_public_link_without_a_source_url(self):
+        # A channel that answers without a URL (or with a content path that needs
+        # the upstream key) must not leave the caller without a download link.
+        task_id, _ = self._passthrough_task()
+        payload = self._poll_completed(task_id, None)
+
+        public_task_id = database.get_task(task_id)["public_task_id"]
+        self.assertEqual(payload["video_url"], database.public_video_url(public_task_id))
+
+    def test_settled_passthrough_task_keeps_its_raw_link_when_the_upstream_is_unreachable(self):
+        task_id, _ = self._passthrough_task()
+        database.update_task(task_id, "completed", "https://official-cdn.example/done.mp4", None)
+
+        class UnreachableClient:
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, *_):
+                return None
+
+            async def get(self, *_args, **_kwargs):
+                raise httpx.ConnectError("refused")
+
+        with patch("app.proxy.httpx.AsyncClient", return_value=UnreachableClient()), patch(
+            "app.proxy.POLL_RETRY_DELAY_SECONDS", 0
+        ):
+            payload = json.loads(asyncio.run(fetch_task(task_id)).body)
+
+        self.assertEqual(payload["status"], "completed")
+        self.assertEqual(payload["video_url"], "https://official-cdn.example/done.mp4")
+
+    def test_passthrough_setting_survives_the_admin_round_trip(self):
+        model = f"passthrough-admin-{time.time_ns()}"
+        client = TestClient(app)
+        session = create_session("admin")
+        client.cookies.set(SESSION_COOKIE, session)
+        headers = {"X-CSRF-Token": csrf_token(session)}
+        body = {
+            "name": f"passthrough-admin-{time.time_ns()}",
+            "base_url": "https://official-upstream.example",
+            "api_key": "official-key",
+            "enabled": True,
+            "priority": 5,
+            "passthrough_video_url": True,
+            "routes": [{"model": model, "protocol": "videos"}],
+        }
+
+        created = client.post("/admin/api/upstreams", headers=headers, json=body)
+        self.assertEqual(created.status_code, 200)
+        upstream_id = created.json()["id"]
+        try:
+            self.assertTrue(created.json()["passthrough_video_url"])
+            saved = next(
+                item for item in client.get("/admin/api/dashboard").json()["upstreams"]
+                if item["id"] == upstream_id
+            )
+            self.assertTrue(saved["passthrough_video_url"])
+
+            # Unchecking it in the dialog has to switch the upstream back.
+            updated = client.put(
+                f"/admin/api/upstreams/{upstream_id}",
+                headers=headers,
+                json={**body, "api_key": "", "passthrough_video_url": False},
+            )
+            self.assertEqual(updated.status_code, 200)
+            self.assertFalse(updated.json()["passthrough_video_url"])
+        finally:
+            database.delete_upstream(upstream_id)
 
     def test_public_video_download_limit_setting_is_admin_only_and_persisted(self):
         client = TestClient(app)

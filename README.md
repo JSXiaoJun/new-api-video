@@ -443,6 +443,14 @@ creation and returns `/public/videos/{public_task_id}/content` on the selected p
 valid for 24 hours and defaults to 50 download starts per video; the limit can be changed from the admin page
 (1-10,000). Video bytes are served directly by the adapter and do not pass through New API.
 
+### 透传返回链接
+
+有的上游返回的是官方直链（例如官方 CDN），链接本身不暴露中间层。在编辑上游时勾选 `透传返回链接` 后，任务完成时
+`video_url` 直接使用上游返回的原始链接，不再改写为 `/public/videos/{task_id}/content`：调用方拿到的就是官方地址，
+没有 24 小时有效期和下载次数限制。任务审计的「用户侧链接」显示的就是这条实际返回的链接，标签也从「脱敏链接」变成
+「透传链接」。默认关闭；上游链接需要鉴权（例如只认 `Bearer` 密钥的 `/content` 接口）或会暴露上游域名时不要开启。
+上游没有返回链接时仍回退到脱敏链接。
+
 ### 请求被网关拒绝时
 
 时长、分辨率、画面比例、参考素材数量等校验都在发往上游之前执行。被拒绝的请求不会创建任务、不会扣费，

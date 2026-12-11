@@ -204,6 +204,22 @@ async def _get_with_retries(
     return None, error
 
 
+def _caller_video_url(task: dict[str, Any], source_url: str | None) -> str | None:
+    """The video link the caller should download from.
+
+    A pass-through upstream returns official links that do not reveal the relay,
+    so its own URL is handed back untouched (resolved against the base URL for
+    the channels that answer with a relative path). Every other upstream is
+    rewritten to the sanitized public link bound to the New API task ID. A
+    pass-through upstream that produced no URL still falls back to that link.
+    """
+    if task.get("passthrough_video_url") and source_url:
+        return urljoin(task["base_url"] + "/", source_url)
+    if task.get("public_task_id"):
+        return database.public_video_url(task["public_task_id"])
+    return None
+
+
 def pending_task_response(task: dict[str, Any], response: httpx.Response | None = None) -> JSONResponse:
     """Report a task as unchanged when its upstream status could not be read."""
     if task.get("status") in {"completed", "failed"} and response is None:
@@ -221,8 +237,10 @@ def pending_task_response(task: dict[str, Any], response: httpx.Response | None 
                 else None
             ),
         }
-        if task["status"] == "completed" and task.get("public_task_id"):
-            result["video_url"] = database.public_video_url(task["public_task_id"])
+        if task["status"] == "completed":
+            video_url = _caller_video_url(task, task.get("source_video_url"))
+            if video_url:
+                result["video_url"] = video_url
         usage = reference_video_usage(task)
         if usage:
             result["usage"] = usage
@@ -1372,8 +1390,10 @@ async def fetch_task(task_id: str, timeout_seconds: float | None = None) -> JSON
         result["usage"] = usage
     error = result["error"]["message"] if result.get("error") else None
     database.update_task(task_id, result["status"], video_url, error)
-    if result["status"] == "completed" and task.get("public_task_id"):
-        result["video_url"] = database.public_video_url(task["public_task_id"])
+    if result["status"] == "completed":
+        caller_video_url = _caller_video_url(task, video_url)
+        if caller_video_url:
+            result["video_url"] = caller_video_url
     if relay_request_id:
         database.record_audit_event(relay_request_id, "poll", response.status_code, response.text, result)
     return JSONResponse(result, headers=response_headers)

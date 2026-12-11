@@ -126,6 +126,10 @@
         <div class="form-grid">
           <label><span>名称</span><input id="upstream-name" required maxlength="80" placeholder="PIDOI 主节点"></label>
           <label><span>优先级</span><input id="upstream-priority" type="number" min="0" max="9999" value="100" required></label>
+          <label class="form-field passthrough-field" title="勾选后，任务完成时直接把上游返回的视频链接交给调用方，不再改写成 /public/videos/{task_id}/content 脱敏链接。只对返回官方直链的上游开启；上游链接需要鉴权或会暴露上游域名时不要开启。">
+            <span>透传返回链接</span>
+            <span class="passthrough-field-control"><input id="upstream-passthrough-video-url" type="checkbox" aria-label="透传返回链接"></span>
+          </label>
           <label class="span-two"><span>Base URL</span><input id="upstream-base-url" type="url" required placeholder="https://pidoi.com"></label>
           <label class="span-two"><span>API Key</span><input id="upstream-api-key" type="password" autocomplete="off" placeholder="编辑时留空可保留原密钥；望月号池填 keyId:secret"></label>
           <div class="span-two form-field">
@@ -221,7 +225,7 @@
               <input id="public-task-id" maxlength="191" placeholder="task_xxxxxxxxx" aria-label="New API 公开任务 ID">
               <button class="quiet-button compact" type="submit">保存任务 ID</button>
             </form>
-            <div class="url-line"><span>脱敏链接</span><code id="audit-public-url"></code><button class="table-action copy-button" data-copy-target="audit-public-url" type="button">复制</button></div>
+            <div class="url-line"><span id="audit-public-url-label">脱敏链接</span><code id="audit-public-url"></code><button class="table-action copy-button" data-copy-target="audit-public-url" type="button">复制</button></div>
           </section>
 
           <section class="audit-section response-section">

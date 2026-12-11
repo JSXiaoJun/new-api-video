@@ -80,6 +80,9 @@ class UpstreamInput(BaseModel):
     api_key: str = Field(default="", max_length=1000)
     enabled: bool = True
     priority: int = Field(default=100, ge=0, le=9999)
+    # 有的上游返回官方直链（例如官方 CDN），链接本身不暴露中间层，运营希望原样
+    # 返回、不再改写成本服务的脱敏链接。默认关闭，保持现有的脱敏行为。
+    passthrough_video_url: bool = False
     routes: list[RouteInput] = Field(min_length=1, max_length=200)
 
     @field_validator("name")

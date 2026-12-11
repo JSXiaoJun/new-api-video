@@ -141,6 +141,7 @@ def initialize() -> None:
                 api_key_encrypted TEXT NOT NULL,
                 enabled INTEGER NOT NULL DEFAULT 1,
                 priority INTEGER NOT NULL DEFAULT 100,
+                passthrough_video_url INTEGER NOT NULL DEFAULT 0,
                 created_at INTEGER NOT NULL,
                 updated_at INTEGER NOT NULL,
                 last_used_at INTEGER,
@@ -235,6 +236,12 @@ def initialize() -> None:
         upstream_columns = {row["name"] for row in conn.execute("PRAGMA table_info(upstreams)").fetchall()}
         if "deleted_at" not in upstream_columns:
             conn.execute("ALTER TABLE upstreams ADD COLUMN deleted_at INTEGER")
+        if "passthrough_video_url" not in upstream_columns:
+            # 有的上游返回官方直链，链接本身不暴露中间层，运营希望原样返回。
+            # 默认 0 保持现有的脱敏链接行为，升级后已有上游不受影响。
+            conn.execute(
+                "ALTER TABLE upstreams ADD COLUMN passthrough_video_url INTEGER NOT NULL DEFAULT 0"
+            )
         task_columns = {row["name"] for row in conn.execute("PRAGMA table_info(tasks)").fetchall()}
         if "relay_request_id" not in task_columns:
             conn.execute("ALTER TABLE tasks ADD COLUMN relay_request_id TEXT")
@@ -471,6 +478,7 @@ def list_upstreams(include_keys: bool = False) -> list[dict[str, Any]]:
         for row in rows:
             item = dict(row)
             item["enabled"] = bool(item["enabled"])
+            item["passthrough_video_url"] = bool(item["passthrough_video_url"])
             item["routes"] = _route_rows(conn, item["id"])
             if include_keys:
                 item["api_key"] = secret_box.decrypt(item.pop("api_key_encrypted"))
@@ -488,6 +496,7 @@ def get_upstream(upstream_id: int, include_key: bool = False) -> dict[str, Any] 
             return None
         item = dict(row)
         item["enabled"] = bool(item["enabled"])
+        item["passthrough_video_url"] = bool(item["passthrough_video_url"])
         item["routes"] = _route_rows(conn, upstream_id)
         if include_key:
             item["api_key"] = secret_box.decrypt(item.pop("api_key_encrypted"))
@@ -520,8 +529,11 @@ def save_upstream(payload: dict[str, Any], upstream_id: int | None = None) -> di
         if upstream_id is None:
             cursor = conn.execute(
                 """
-                INSERT INTO upstreams(name, base_url, api_key_encrypted, enabled, priority, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO upstreams(
+                    name, base_url, api_key_encrypted, enabled, priority,
+                    passthrough_video_url, created_at, updated_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     payload["name"],
@@ -529,6 +541,7 @@ def save_upstream(payload: dict[str, Any], upstream_id: int | None = None) -> di
                     secret_box.encrypt(payload["api_key"]),
                     int(payload["enabled"]),
                     payload["priority"],
+                    int(bool(payload.get("passthrough_video_url", False))),
                     now,
                     now,
                 ),
@@ -547,7 +560,8 @@ def save_upstream(payload: dict[str, Any], upstream_id: int | None = None) -> di
             conn.execute(
                 """
                 UPDATE upstreams
-                SET name = ?, base_url = ?, api_key_encrypted = ?, enabled = ?, priority = ?, updated_at = ?
+                SET name = ?, base_url = ?, api_key_encrypted = ?, enabled = ?, priority = ?,
+                    passthrough_video_url = ?, updated_at = ?
                 WHERE id = ?
                 """,
                 (
@@ -556,6 +570,7 @@ def save_upstream(payload: dict[str, Any], upstream_id: int | None = None) -> di
                     encrypted_key,
                     int(payload["enabled"]),
                     payload["priority"],
+                    int(bool(payload.get("passthrough_video_url", False))),
                     now,
                     upstream_id,
                 ),
@@ -921,7 +936,8 @@ def get_task(task_id: str) -> dict[str, Any] | None:
     with connection() as conn:
         row = conn.execute(
             """
-            SELECT t.*, a.public_task_id, u.name AS upstream_name, u.base_url, u.api_key_encrypted
+            SELECT t.*, a.public_task_id, u.name AS upstream_name, u.base_url,
+                   u.api_key_encrypted, u.passthrough_video_url
             FROM tasks t JOIN upstreams u ON u.id = t.upstream_id
             LEFT JOIN audit_requests a ON a.relay_request_id = t.relay_request_id
             WHERE t.task_id = ?
@@ -1094,11 +1110,26 @@ def audit_task_page(
     }
 
 
+def _caller_video_url(result: dict[str, Any]) -> str | None:
+    """The video link the caller received for a completed task.
+
+    A pass-through upstream hands back its own official link, so the audit view
+    must show that link rather than a sanitized one it never returned.
+    """
+    if result["status"] != "completed":
+        return None
+    if result.get("passthrough_video_url") and result.get("source_video_url"):
+        return result["source_video_url"]
+    if result.get("public_task_id"):
+        return public_video_url(result["public_task_id"])
+    return None
+
+
 def get_audit_request(relay_request_id: str) -> dict[str, Any] | None:
     with connection() as conn:
         row = conn.execute(
             """
-            SELECT a.*, u.name AS upstream_name, u.base_url
+            SELECT a.*, u.name AS upstream_name, u.base_url, u.passthrough_video_url
             FROM audit_requests a JOIN upstreams u ON u.id = a.upstream_id
             WHERE a.relay_request_id = ?
             """,
@@ -1119,10 +1150,7 @@ def get_audit_request(relay_request_id: str) -> dict[str, Any] | None:
     result["request_payload"] = _decrypt_json(result.pop("request_payload_encrypted"))
     result["upstream_request_payload"] = _decrypt_json(result.pop("upstream_request_payload_encrypted"))
     result["source_video_url"] = _decrypt_text(result.pop("source_video_url_encrypted"))
-    if result["status"] == "completed" and result["public_task_id"]:
-        result["sanitized_video_url"] = public_video_url(result["public_task_id"])
-    else:
-        result["sanitized_video_url"] = None
+    result["sanitized_video_url"] = _caller_video_url(result)
     result["events"] = []
     for event_row in events:
         event = dict(event_row)

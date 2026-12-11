@@ -186,7 +186,7 @@ function render() {
   upstreamRows.innerHTML = dashboard.upstreams.map((upstream) => `
     <tr>
       <td><span class="state ${upstream.enabled ? 'enabled' : 'disabled'}">${upstream.enabled ? '启用' : '停用'}</span></td>
-      <td><strong>${escapeHtml(upstream.name)}</strong></td>
+      <td><strong>${escapeHtml(upstream.name)}</strong>${upstream.passthrough_video_url ? '<span class="state passthrough" title="任务完成后直接返回上游原始链接">透传</span>' : ''}</td>
       <td><code>${escapeHtml(upstream.base_url)}</code></td>
       <td><div class="route-list">${upstream.routes.map((route) => `<span>${escapeHtml(route.model)}${route.mapped_upstream_model ? `<b>→ ${escapeHtml(route.upstream_model)}</b>` : ''}<small>${route.protocol} · ${escapeHtml(profileLabel(route.profile))}${route.durations?.length ? ` · ${route.durations.map((duration) => `${duration}s`).join(', ')}` : ''}</small></span>`).join('')}</div></td>
       <td>${upstream.priority}</td>
@@ -196,7 +196,7 @@ function render() {
   document.querySelector('#upstream-cards').innerHTML = dashboard.upstreams.map((upstream) => `
     <article class="mobile-item">
       <div class="mobile-item-heading">
-        <div><strong>${escapeHtml(upstream.name)}</strong><span class="mobile-subtitle">优先级 ${upstream.priority}</span></div>
+        <div><strong>${escapeHtml(upstream.name)}</strong><span class="mobile-subtitle">优先级 ${upstream.priority}${upstream.passthrough_video_url ? ' · 透传返回链接' : ''}</span></div>
         <div class="mobile-item-actions"><span class="state ${upstream.enabled ? 'enabled' : 'disabled'}">${upstream.enabled ? '启用' : '停用'}</span><button class="table-action" data-edit="${upstream.id}" type="button">编辑</button></div>
       </div>
       <code class="mobile-url">${escapeHtml(upstream.base_url)}</code>
@@ -343,6 +343,9 @@ function renderAuditDetail(task) {
   document.querySelector('[data-copy-target="audit-source-url"]').disabled = !sourceUrl
 
   document.querySelector('#public-task-id').value = task.public_task_id || ''
+  // A pass-through upstream returns its own official link, so the label must not
+  // claim the link was desensitized.
+  document.querySelector('#audit-public-url-label').textContent = task.passthrough_video_url ? '透传链接' : '脱敏链接'
   document.querySelector('#audit-public-url').textContent = task.sanitized_video_url || '填写公开任务 ID 后生成'
   document.querySelector('[data-copy-target="audit-public-url"]').disabled = !task.sanitized_video_url
 
@@ -764,6 +767,7 @@ function openDialog(upstream = null) {
   document.querySelector('#upstream-priority').value = upstream?.priority ?? 100
   document.querySelector('#upstream-base-url').value = upstream?.base_url || 'https://pidoi.com'
   document.querySelector('#upstream-api-key').value = ''
+  document.querySelector('#upstream-passthrough-video-url').checked = upstream?.passthrough_video_url ?? false
   setRouteRows(upstream?.routes || [])
   document.querySelector('#upstream-enabled').checked = upstream?.enabled ?? true
   document.querySelector('#delete-upstream').hidden = !upstream
@@ -1159,6 +1163,7 @@ form.addEventListener('submit', async (event) => {
       base_url: document.querySelector('#upstream-base-url').value,
       api_key: document.querySelector('#upstream-api-key').value,
       enabled: document.querySelector('#upstream-enabled').checked,
+      passthrough_video_url: document.querySelector('#upstream-passthrough-video-url').checked,
       routes: readRoutes(),
     }
     await api(id ? `/admin/api/upstreams/${id}` : '/admin/api/upstreams', {
